@@ -1,1 +1,1 @@
-java/com/example/mcggtracker/MainActivity.kt
+java/com/example/mcggtracker/
