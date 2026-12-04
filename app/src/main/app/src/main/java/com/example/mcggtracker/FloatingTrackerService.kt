@@ -1,8 +1,15 @@
 package com.example.mcggtracker
 
-import android.app.*
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -10,163 +17,264 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import android.view.*
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import org.json.JSONObject
 
 class FloatingTrackerService : Service() {
 
     private lateinit var windowManager: WindowManager
-    private lateinit var overlayView: View
+    private var overlayView: View? = null
+    private lateinit var overlayParams: WindowManager.LayoutParams
+    private var webView: WebView? = null
+
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastOcrTime = 0L
+    private var lastText = ""
+    private var keyboardOn = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
-        setupFloatingOverlay()
+        if (overlayView == null) setupFloatingOverlay()
 
-        val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
-        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent?.getParcelableExtra("DATA", Intent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent?.getParcelableExtra("DATA")
-        }
-
-        if (resultCode == Activity.RESULT_OK && data != null) {
+        val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        @Suppress("DEPRECATION")
+        val data = intent?.getParcelableExtra<Intent>("DATA")
+        if (resultCode == Activity.RESULT_OK && data != null && mediaProjection == null) {
             val mpManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection = mpManager.getMediaProjection(resultCode, data)
+            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    releaseCapture()
+                }
+            }, mainHandler)
             startScreenOcrLoop()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startForegroundNotification() {
         val channelId = "mcgg_tracker_channel"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "MCGG Overlay Service", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
+        val channel = NotificationChannel(
+            channelId, "MCGG Overlay Service", NotificationManager.IMPORTANCE_LOW
+        )
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+
         val notification = Notification.Builder(this, channelId)
-            .setContentTitle("MCGG Tracker Aktif")
-            .setContentText("Mendeteksi rotasi lawan di latar belakang...")
+            .setContentTitle("MCGG Tracker Pro Aktif")
+            .setContentText("Mendeteksi rotasi lawan di atas game...")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .build()
-        startForeground(101, notification)
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(101, notification)
+        }
     }
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     private fun setupFloatingOverlay() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        val layoutParams = WindowManager.LayoutParams(
-            720, 520,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+        val metrics = resources.displayMetrics
+        val winW = minOf(dp(320), (metrics.widthPixels * 0.88f).toInt())
+        val winH = minOf(dp(420), (metrics.heightPixels * 0.80f).toInt())
+
+        overlayParams = WindowManager.LayoutParams(
+            winW, winH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 120
+            x = dp(8)
+            y = dp(40)
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xEE0F172A.toInt())
+            setBackgroundColor(Color.parseColor("#080d1a"))
         }
 
-        val dragBar = TextView(this).apply {
-            text = "  ⠿ Geser Jendela MCGG Tracker"
-            setTextColor(0xFFFACC15.toInt())
-            textSize = 12f
-            setPadding(16, 12, 16, 12)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#4F46E5"))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
+        val title = TextView(this).apply {
+            text = "≡ MCGG Tracker (seret)"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val kbBtn = TextView(this).apply {
+            text = "⌨"
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setPadding(dp(10), 0, dp(10), 0)
+            setOnClickListener { toggleKeyboard() }
+        }
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setPadding(dp(10), 0, dp(4), 0)
+            setOnClickListener { stopSelf() }
+        }
+        header.addView(title)
+        header.addView(kbBtn)
+        header.addView(closeBtn)
 
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-
-        dragBar.setOnTouchListener { _, event ->
-            when (event.action) {
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        title.setOnTouchListener { _, e ->
+            when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = layoutParams.x
-                    initialY = layoutParams.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
+                    startX = overlayParams.x
+                    startY = overlayParams.y
+                    touchX = e.rawX
+                    touchY = e.rawY
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    layoutParams.x = initialX + (event.rawX - initialTouchX).toInt()
-                    layoutParams.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(overlayView, layoutParams)
-                    true
+                    overlayParams.x = startX + (e.rawX - touchX).toInt()
+                    overlayParams.y = startY + (e.rawY - touchY).toInt()
+                    overlayView?.let { windowManager.updateViewLayout(it, overlayParams) }
                 }
-                else -> false
             }
+            true
         }
 
-        val webView = WebView(this).apply {
+        val wv = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#080d1a"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            loadUrl("file:///android_asset/magic_chess_go_go_opponent_tracker.html")
+            settings.allowFileAccess = true
+            webViewClient = WebViewClient()
+            webChromeClient = WebChromeClient()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            loadUrl("file:///android_asset/magic_chess_go_go_opponent_tracker.html?mode=overlay")
         }
+        webView = wv
 
-        container.addView(dragBar)
-        container.addView(webView)
+        container.addView(header)
+        container.addView(wv)
         overlayView = container
-        windowManager.addView(overlayView, layoutParams)
+        windowManager.addView(container, overlayParams)
+    }
+
+    private fun toggleKeyboard() {
+        keyboardOn = !keyboardOn
+        overlayParams.flags = if (keyboardOn) {
+            overlayParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        } else {
+            overlayParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+        overlayView?.let { windowManager.updateViewLayout(it, overlayParams) }
     }
 
     private fun startScreenOcrLoop() {
         val metrics = resources.displayMetrics
-        imageReader = ImageReader.newInstance(metrics.widthPixels, metrics.heightPixels, PixelFormat.RGBA_8888, 2)
+        val w = metrics.widthPixels
+        val h = metrics.heightPixels
+        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "MCGG_OCR",
-            metrics.widthPixels, metrics.heightPixels, metrics.densityDpi,
+            "MCGG_OCR", w, h, metrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader?.surface, null, null
         )
 
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * image.width
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastOcrTime < 1200) return@setOnImageAvailableListener
+                lastOcrTime = now
 
-            val bitmap = Bitmap.createBitmap(
-                image.width + rowPadding / pixelStride,
-                image.height, Bitmap.Config.ARGB_8888
-            )
-            bitmap.copyPixelsFromBuffer(buffer)
-            image.close()
+                val plane = image.planes[0]
+                val rowPadding = plane.rowStride - plane.pixelStride * image.width
+                val full = Bitmap.createBitmap(
+                    image.width + rowPadding / plane.pixelStride,
+                    image.height, Bitmap.Config.ARGB_8888
+                )
+                full.copyPixelsFromBuffer(plane.buffer)
 
-            val cropArea = Bitmap.createBitmap(bitmap, bitmap.width / 3, 20, bitmap.width / 3, 140)
-            val inputImage = InputImage.fromBitmap(cropArea, 0)
+                // Area 35% atas layar (lokasi banner VS & papan nama lawan)
+                val cropX = (image.width * 0.12f).toInt().coerceAtLeast(0)
+                val cropY = 0
+                val cropW = (image.width * 0.76f).toInt().coerceAtMost(full.width - cropX)
+                val cropH = (image.height * 0.35f).toInt().coerceAtMost(full.height - cropY)
 
-            recognizer.process(inputImage).addOnSuccessListener { visionText ->
-                val detectedText = visionText.text.trim()
-                if (detectedText.isNotEmpty()) {
-                    // Siap dihubungkan ke fungsi JS bila diperlukan
+                if (cropW <= 0 || cropH <= 0) {
+                    full.recycle()
+                    return@setOnImageAvailableListener
                 }
+
+                val crop = Bitmap.createBitmap(full, cropX, cropY, cropW, cropH)
+                full.recycle()
+
+                recognizer.process(InputImage.fromBitmap(crop, 0))
+                    .addOnSuccessListener { visionText ->
+                        val text = visionText.text.trim()
+                        if (text.isNotEmpty() && text != lastText) {
+                            lastText = text
+                            sendToWebView(text)
+                        }
+                    }
+                    .addOnCompleteListener { crop.recycle() }
+            } finally {
+                image.close()
             }
-        }, null)
+        }, mainHandler)
+    }
+
+    private fun sendToWebView(text: String) {
+        val quoted = JSONObject.quote(text)
+        mainHandler.post {
+            webView?.evaluateJavascript(
+                "if (window.autoMatchOpponent) window.autoMatchOpponent($quoted);", null
+            )
+        }
+    }
+
+    private fun releaseCapture() {
+        imageReader?.setOnImageAvailableListener(null, null)
+        virtualDisplay?.release(); virtualDisplay = null
+        imageReader?.close(); imageReader = null
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::overlayView.isInitialized) windowManager.removeView(overlayView)
-        virtualDisplay?.release()
-        mediaProjection?.stop()
+        releaseCapture()
+        mediaProjection?.stop(); mediaProjection = null
+        overlayView?.let { windowManager.removeView(it) }
+        overlayView = null
+        webView?.destroy(); webView = null
+        recognizer.close()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
