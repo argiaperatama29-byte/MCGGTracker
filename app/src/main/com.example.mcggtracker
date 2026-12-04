@@ -1,0 +1,98 @@
+package com.example.mcggtracker
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+
+class MainActivity : AppCompatActivity() {
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            startFloatingService(result.resultCode, result.data!!)
+        } else {
+            startFloatingService(Activity.RESULT_CANCELED, null)
+            Toast.makeText(this, "Overlay aktif tanpa Auto-OCR layar", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+            }
+        }
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 80, 48, 48)
+        }
+
+        val title = TextView(this).apply {
+            text = "MCGG Opponent Tracker"
+            textSize = 22f
+        }
+
+        val btnStart = Button(this).apply {
+            text = "Aktifkan Pop-up Mengambang"
+            setOnClickListener { checkOverlayAndStart() }
+        }
+
+        val btnStop = Button(this).apply {
+            text = "Matikan Pop-up"
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, FloatingTrackerService::class.java))
+            }
+        }
+
+        layout.addView(title)
+        layout.addView(btnStart)
+        layout.addView(btnStop)
+        setContentView(layout)
+    }
+
+    private fun checkOverlayAndStart() {
+        if (!Settings.canDrawOverlays(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+            Toast.makeText(this, "Aktifkan izin 'Tampilkan di atas aplikasi lain' lalu klik lagi", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val mpManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenCaptureLauncher.launch(mpManager.createScreenCaptureIntent())
+    }
+
+    private fun startFloatingService(resultCode: Int, data: Intent?) {
+        val serviceIntent = Intent(this, FloatingTrackerService::class.java).apply {
+            putExtra("RESULT_CODE", resultCode)
+            if (data != null) putExtra("DATA", data)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
+        }
+    }
+}
