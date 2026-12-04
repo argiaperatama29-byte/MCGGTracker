@@ -17,6 +17,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,7 +30,7 @@ import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
@@ -67,94 +68,111 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Paksa tema AppCompat agar tidak pernah crash karena masalah tema di Manifest
+        setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         super.onCreate(savedInstanceState)
 
-        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+        try {
+            val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#080d1a"))
-        }
-
-        // Bar kontrol atas untuk Pop-up Overlay
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#0f172a"))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-
-        val appTitle = TextView(this).apply {
-            text = "♔ MCGG Pro"
-            setTextColor(Color.parseColor("#FACC15"))
-            textSize = 15f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val btnStartOverlay = Button(this).apply {
-            text = "🪟 Pop-up Game"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#4F46E5"))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            setOnClickListener { startTracker() }
-        }
-
-        val btnStopOverlay = Button(this).apply {
-            text = "⏹ Stop"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#BE123C"))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(6) }
-            layoutParams = lp
-            setOnClickListener {
-                stopService(Intent(this@MainActivity, FloatingTrackerService::class.java))
-                Toast.makeText(this@MainActivity, "Pop-up dimatikan", Toast.LENGTH_SHORT).show()
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#080d1a"))
             }
+
+            val topBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(Color.parseColor("#0f172a"))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+
+            val appTitle = TextView(this).apply {
+                text = "♔ MCGG Pro"
+                setTextColor(Color.parseColor("#FACC15"))
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val btnStartOverlay = Button(this).apply {
+                text = "🪟 Pop-up Game"
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#4F46E5"))
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener { startTracker() }
+            }
+
+            val btnStopOverlay = Button(this).apply {
+                text = "⏹ Stop"
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#BE123C"))
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(6) }
+                setOnClickListener {
+                    stopService(Intent(this@MainActivity, FloatingTrackerService::class.java))
+                    Toast.makeText(this@MainActivity, "Pop-up dimatikan", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            topBar.addView(appTitle)
+            topBar.addView(btnStartOverlay)
+            topBar.addView(btnStopOverlay)
+
+            val wv = WebView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+                )
+                setBackgroundColor(Color.parseColor("#080d1a"))
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = true
+                settings.allowContentAccess = true
+                webViewClient = WebViewClient()
+                webChromeClient = WebChromeClient()
+                addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+                loadUrl("file:///android_asset/magic_chess_go_go_opponent_tracker.html")
+            }
+            webView = wv
+
+            root.addView(topBar)
+            root.addView(wv)
+            setContentView(root)
+
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            }
+        } catch (e: Throwable) {
+            showCrashScreen(e)
         }
+    }
 
-        topBar.addView(appTitle)
-        topBar.addView(btnStartOverlay)
-        topBar.addView(btnStopOverlay)
-
-        webView = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-            setBackgroundColor(Color.parseColor("#080d1a"))
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = true
-            settings.allowContentAccess = true
-            webViewClient = WebViewClient()
-            webChromeClient = WebChromeClient()
-            addJavascriptInterface(AndroidBridge(), "AndroidBridge")
-            loadUrl("file:///android_asset/magic_chess_go_go_opponent_tracker.html")
+    private fun showCrashScreen(e: Throwable) {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#111827"))
+            setPadding(32, 32, 32, 32)
         }
-
-        root.addView(topBar)
-        root.addView(webView)
-        setContentView(root)
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        val tv = TextView(this).apply {
+            setTextColor(Color.parseColor("#FCA5A5"))
+            textSize = 13f
+            text = "Terjadi Error:\n\n${e.stackTraceToString()}"
         }
+        scroll.addView(tv)
+        setContentView(scroll)
     }
 
     override fun onResume() {
         super.onResume()
-        if (::webView.isInitialized) {
-            webView.evaluateJavascript(
-                "if (window.reloadFromStorage) window.reloadFromStorage();", null
-            )
-        }
+        webView?.evaluateJavascript(
+            "if (window.reloadFromStorage) window.reloadFromStorage();", null
+        )
     }
 
     private fun startTracker() {
@@ -210,7 +228,7 @@ class MainActivity : AppCompatActivity() {
 
                     val jsonArray = JSONArray(candidates.toList()).toString()
                     runOnUiThread {
-                        webView.evaluateJavascript(
+                        webView?.evaluateJavascript(
                             "if (window.onScreenshotOcrResult) window.onScreenshotOcrResult($jsonArray);",
                             null
                         )
@@ -219,7 +237,7 @@ class MainActivity : AppCompatActivity() {
                 .addOnFailureListener { e ->
                     val errQuoted = JSONObject.quote(e.message ?: "Gagal membaca gambar")
                     runOnUiThread {
-                        webView.evaluateJavascript(
+                        webView?.evaluateJavascript(
                             "if (window.onScreenshotOcrError) window.onScreenshotOcrError($errQuoted);",
                             null
                         )
@@ -228,7 +246,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             val errQuoted = JSONObject.quote(e.message ?: "Gambar tidak bisa dibuka")
             runOnUiThread {
-                webView.evaluateJavascript(
+                webView?.evaluateJavascript(
                     "if (window.onScreenshotOcrError) window.onScreenshotOcrError($errQuoted);",
                     null
                 )
@@ -238,7 +256,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        recognizer.close()
+        try { recognizer.close() } catch (_: Exception) {}
     }
 
     inner class AndroidBridge {
